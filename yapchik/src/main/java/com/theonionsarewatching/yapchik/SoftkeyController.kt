@@ -1,19 +1,23 @@
 package com.theonionsarewatching.yapchik
 
 import android.app.Activity
+import android.app.Dialog
+import android.os.Build
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.Window
+import android.view.WindowInsets
 import android.widget.FrameLayout
 import com.theonionsarewatching.yapchik.internal.SoftkeyWindowCallback
+import java.lang.ref.WeakReference
 import java.util.EnumMap
 
 /**
  * One per Activity. Owns that screen's softkey configuration, injects/removes
- * the [SoftkeyBar], keeps the content view padded, and intercepts the physical
+ * the [SoftkeyBar], keeps the content view above it, and intercepts the physical
  * keys via a [Window.Callback] wrapper — host apps never override
  * dispatchKeyEvent themselves.
  *
@@ -47,9 +51,10 @@ class SoftkeyController internal constructor(private val activity: Activity) {
     private var bar: SoftkeyBar? = null
     private var originalCallback: Window.Callback? = null
 
-    private var insetView: View? = null
-    private var addedInsetBottom = 0
     private var navHiddenByBar = false
+
+    /** Dialogs given [attachDialog]; weak, so a dismissed dialog can go. */
+    private val dialogs = mutableListOf<WeakReference<Dialog>>()
 
     private val longPressFired = mutableSetOf<SoftkeySlot>()
 
@@ -204,6 +209,32 @@ class SoftkeyController internal constructor(private val activity: Activity) {
         refresh()
     }
 
+    // ---------------------------------------------------------------- dialogs
+
+    /**
+     * Give a Dialog this screen's softkeys: a dialog owns its window, so key
+     * events go to it, not the Activity, and it covers the Activity's bar.
+     * Once attached, the dialog shows its own bar with the same keys (they
+     * follow every [set]/[update]/[invalidate]), and the keys work while it
+     * has focus. Call after `show()`; attaching again is harmless.
+     */
+    fun attachDialog(dialog: Dialog) {
+        val window = dialog.window ?: return
+        if (window.callback !is SoftkeyWindowCallback) {
+            window.callback = SoftkeyWindowCallback(window.callback, this)
+        }
+        dialogs.removeAll { it.get().let { d -> d == null || d === dialog } }
+        dialogs.add(WeakReference(dialog))
+        refresh()
+    }
+
+    private fun dialogContents(): List<ViewGroup> {
+        dialogs.removeAll { it.get() == null }
+        return dialogs.mapNotNull {
+            it.get()?.window?.peekDecorView()?.findViewById(android.R.id.content)
+        }
+    }
+
     // ------------------------------------------------------------- lifecycle
 
     internal fun attach() {
@@ -329,30 +360,51 @@ class SoftkeyController internal constructor(private val activity: Activity) {
     }
 
     private fun showBar() {
-        val content = contentFrame() ?: return
-        val heightPx = Yapchik.style.heightPx(activity)
+        contentFrame()?.let { content ->
+            // FRAMEWORK-theme nav guard: vendor builds of Theme.DeviceDefault can
+            // keep drawing their bottom strip even after a navbar-hide request
+            // (which drops the navbar inset, expanding the window under the
+            // strip). Grow the bar by the guard height with the labels anchored
+            // in the top portion so they always stay above such a strip.
+            // MATERIAL3/APPCOMPAT themes ship in the APK and don't need this.
+            val policy = Yapchik.resolvedNavBarPolicy(activity)
+            val hideInEffect = policy == Yapchik.NavBarPolicy.HIDE_ALWAYS ||
+                policy == Yapchik.NavBarPolicy.HIDE_WITH_BAR
+            val guardPx =
+                if (hideInEffect && Yapchik.themeKind(activity) == Yapchik.ThemeKind.FRAMEWORK)
+                    Yapchik.navGuardPx(activity)
+                else 0
+            bar = showIn(content, bar, guardPx)
 
-        var b = bar
-        if (b == null) {
-            b = SoftkeyBar(activity)
-            bar = b
+            // HIDE_WITH_BAR: navbar hidden exactly while a softkey bar is shown.
+            // Re-asserted on every refresh so it survives dialogs/focus changes.
+            if (policy == Yapchik.NavBarPolicy.HIDE_WITH_BAR) {
+                Yapchik.hideSystemNavigation(activity)
+                navHiddenByBar = true
+            }
         }
+        for (content in dialogContents()) showIn(content, barIn(content), 0)
+    }
 
-        // FRAMEWORK-theme nav guard: vendor builds of Theme.DeviceDefault can
-        // keep drawing their bottom strip even after a navbar-hide request
-        // (which drops the navbar inset, expanding the window under the
-        // strip). Grow the bar by the guard height with the labels anchored
-        // in the top portion so they always stay above such a strip.
-        // MATERIAL3/APPCOMPAT themes ship in the APK and don't need this.
-        val policy = Yapchik.resolvedNavBarPolicy(activity)
-        val hideInEffect = policy == Yapchik.NavBarPolicy.HIDE_ALWAYS ||
-            policy == Yapchik.NavBarPolicy.HIDE_WITH_BAR
-        val guardPx =
-            if (hideInEffect && Yapchik.themeKind(activity) == Yapchik.ThemeKind.FRAMEWORK)
-                Yapchik.navGuardPx(activity)
-            else 0
-        val totalHeight = heightPx + guardPx
-        b.setPadding(0, 0, 0, guardPx)
+    /** Adds or updates the bar at the bottom of [content]. */
+    private fun showIn(content: ViewGroup, existing: SoftkeyBar?, guardPx: Int): SoftkeyBar {
+        val b = existing ?: SoftkeyBar(content.context).also { newBar ->
+            // Edge-to-edge windows (enforced from Android 15) draw under the
+            // navigation bar; while it shows, lift the labels above it.
+            newBar.setOnApplyWindowInsetsListener { v, insets ->
+                val nav = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                    insets.getInsets(WindowInsets.Type.navigationBars()).bottom
+                else 0
+                if (nav != newBar.navInsetPx) {
+                    newBar.navInsetPx = nav
+                    v.post { if (v.isAttachedToWindow) refresh() }
+                }
+                insets
+            }
+        }
+        val bottomPx = guardPx + b.navInsetPx
+        val totalHeight = Yapchik.style.heightPx(activity) + bottomPx
+        b.setPadding(0, 0, 0, bottomPx)
         val lp = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, totalHeight, Gravity.BOTTOM
         )
@@ -360,54 +412,67 @@ class SoftkeyController internal constructor(private val activity: Activity) {
             content.addView(b, lp)
         } else {
             // Re-apply full params (incl. BOTTOM gravity) on every show so the
-            // bar always sits flush with the bottom edge of the app window.
+            // bar always sits flush with the bottom edge of the window.
             b.layoutParams = lp
         }
         b.bringToFront()
         b.bind(currentBindings, labelOverrides)
-        applyInset(content, totalHeight)
-
-        // HIDE_WITH_BAR: navbar hidden exactly while a softkey bar is shown.
-        // Re-asserted on every refresh so it survives dialogs/focus changes.
-        if (Yapchik.resolvedNavBarPolicy(activity) == Yapchik.NavBarPolicy.HIDE_WITH_BAR) {
-            Yapchik.hideSystemNavigation(activity)
-            navHiddenByBar = true
-        }
+        applyInset(content, b, totalHeight)
+        return b
     }
 
+    /** Flashes [slot] on every bar showing, the dialogs' included. */
+    private fun flash(slot: SoftkeySlot) {
+        bar?.flash(slot)
+        for (content in dialogContents()) barIn(content)?.flash(slot)
+    }
+
+    private fun barIn(content: ViewGroup): SoftkeyBar? =
+        (0 until content.childCount).map(content::getChildAt).firstOrNull { it is SoftkeyBar }
+            as SoftkeyBar?
+
     private fun removeBar() {
-        bar?.let { (it.parent as? ViewGroup)?.removeView(it) }
-        clearInset()
+        bar?.let { removeFrom(it) }
+        for (content in dialogContents()) barIn(content)?.let { removeFrom(it) }
         if (navHiddenByBar) {
             navHiddenByBar = false
             Yapchik.restoreSystemNavigation(activity)
         }
     }
 
-    private fun applyInset(content: ViewGroup, h: Int) {
+    private fun removeFrom(b: SoftkeyBar) {
+        clearInset(b)
+        (b.parent as? ViewGroup)?.removeView(b)
+    }
+
+    /**
+     * Keeps the content above the bar with a bottom margin. Padding, used
+     * before, is ignored by views that lay out their own children (React
+     * Native's root view, ComposeView), so the bar covered their bottom.
+     */
+    private fun applyInset(content: ViewGroup, b: SoftkeyBar, h: Int) {
         if (!Yapchik.autoInsetContent) return
         val target = (0 until content.childCount)
             .map(content::getChildAt)
-            .firstOrNull { it !== bar } ?: return
-        if (insetView === target && addedInsetBottom == h) return
-        clearInset()
-        target.setPadding(
-            target.paddingLeft, target.paddingTop,
-            target.paddingRight, target.paddingBottom + h
-        )
-        insetView = target
-        addedInsetBottom = h
+            .firstOrNull { it !is SoftkeyBar } ?: return
+        if (b.insetTarget === target && b.addedInset == h) return
+        clearInset(b)
+        val lp = target.layoutParams as? ViewGroup.MarginLayoutParams ?: return
+        lp.bottomMargin += h
+        target.layoutParams = lp
+        b.insetTarget = target
+        b.addedInset = h
     }
 
-    private fun clearInset() {
-        insetView?.let { v ->
-            v.setPadding(
-                v.paddingLeft, v.paddingTop, v.paddingRight,
-                (v.paddingBottom - addedInsetBottom).coerceAtLeast(0)
-            )
+    private fun clearInset(b: SoftkeyBar) {
+        b.insetTarget?.let { v ->
+            (v.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+                lp.bottomMargin = (lp.bottomMargin - b.addedInset).coerceAtLeast(0)
+                v.layoutParams = lp
+            }
         }
-        insetView = null
-        addedInsetBottom = 0
+        b.insetTarget = null
+        b.addedInset = 0
     }
 
     // ----------------------------------------------------------- key handling
@@ -440,7 +505,7 @@ class SoftkeyController internal constructor(private val activity: Activity) {
                     longPressFired.remove(slot)
                 } else if (action.onLongPress != null && slot !in longPressFired) {
                     longPressFired.add(slot)
-                    bar?.flash(slot)
+                    flash(slot)
                     action.onLongPress.run()
                 }
                 return true
@@ -449,7 +514,7 @@ class SoftkeyController internal constructor(private val activity: Activity) {
                 val alreadyFired = slot in longPressFired
                 longPressFired.remove(slot)
                 if (!alreadyFired && !event.isCanceled) {
-                    bar?.flash(slot)
+                    flash(slot)
                     action.onPress.run()
                 }
                 return true

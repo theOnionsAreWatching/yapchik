@@ -103,7 +103,7 @@ Softkeys.of(this).set {
 YapchikSettingsDialog.show(this)
 ```
 
-On a keypad phone (or with mode = ON) the bar appears, the physical keys work, content is padded so nothing is covered, and the user's choices persist.
+On a keypad phone (or with mode = ON) the bar appears, the physical keys work, content is kept above the bar so nothing is covered, and the user's choices persist.
 
 ## Configuration model
 
@@ -296,7 +296,7 @@ Yapchik.addStateListener(listener)
 // Yapchik.removeStateListener(listener) in onDestroy
 ```
 
-Layout is handled automatically: while the bar is visible, the screen's content view gets bottom padding equal to the bar height; the padding is removed when the bar hides. To manage this manually, set `Yapchik.autoInsetContent = false` and use `barHeightPx` + the listener.
+Layout is handled automatically: while the bar is visible, the screen's content view gets a bottom margin equal to the bar's height (a margin rather than padding, since views that lay out their own children, such as ComposeView or React Native's root view, ignore padding); it is removed when the bar hides. In an edge-to-edge window (enforced from Android 15) with the navigation bar showing, the bar grows by the navigation bar's height so its labels sit above it. To manage this manually, set `Yapchik.autoInsetContent = false` and use `barHeightPx` + the listener.
 
 ## Key profiles
 
@@ -434,13 +434,13 @@ adb shell input keyevent --longpress 1
 
 **Defaults show on a screen that shouldn't have them.** Call `noDefaults()` in that screen's config, or `remove(slot)` for a single slot.
 
-**Softkeys inactive while a Dialog is open.** Dialogs own their window; key events go to the dialog, which is what D-pad users expect. The bar stays visible underneath.
+**Softkeys inactive while a Dialog is open.** Dialogs own their window; key events go to the dialog, which is what D-pad users expect, and the bar stays visible underneath. To keep the softkeys in a dialog (a full-screen dialog covers the bar), call `Softkeys.of(activity).attachDialog(dialog)` after `show()`: the dialog gets its own bar with the screen's keys, and the keys work while it has focus. Rebind them for the dialog with `set { }` and back when it closes.
 
 **`requestWindowFeature()` conflict?** None — the library does not touch the window decor before `setContentView`.
 
 **AppCompat / Fragments / multiple activities?** All fine. Fragments call `Softkeys.of(requireActivity()).set { }` when they take over the screen (or use `whenFocused` on their root view ID).
 
-**Jetpack Compose?** Key interception works (window level) and the bar overlays fine, but auto-insetting pads the ComposeView; prefer `autoInsetContent = false` and handle spacing in composables via `barHeightPx` + the state listener. Designed primarily for View-based apps.
+**Jetpack Compose?** Key interception works (window level), the bar overlays fine, and auto-insetting keeps the ComposeView above the bar. Designed primarily for View-based apps.
 
 **Something else wraps `Window.callback`.** Wrappers compose — whoever wraps last sees events first. Install early and don't replace the callback wholesale afterwards.
 
@@ -469,6 +469,7 @@ adb shell input keyevent --longpress 1
 | `controller.set { } / update { } / clear()` | define / mutate / remove |
 | `controller.define(name) { } / activate(name) / activeSetName` | named key-sets |
 | `controller.whenFocused(id) { } / clearWhenFocused(id)` | focus overlays |
+| `controller.attachDialog(dialog)` | softkeys (bar + keys) inside a dialog |
 | `controller.invalidate()` | re-evaluate `visibleIf` + dynamic labels |
 | `controller.setLabel(slot, text)` / `setVisible(slot, bool)` | imperative overrides |
 | `controller.screenMode` | per-screen ON/OFF/inherit |

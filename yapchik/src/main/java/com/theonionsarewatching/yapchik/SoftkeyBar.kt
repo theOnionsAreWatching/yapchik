@@ -21,6 +21,12 @@ class SoftkeyBar(context: Context) : LinearLayout(context) {
     private val labels = EnumMap<SoftkeySlot, TextView>(SoftkeySlot::class.java)
     private var actions: Map<SoftkeySlot, SoftkeyAction> = emptyMap()
 
+    // Bookkeeping for the controller: the sibling view kept above the bar
+    // (by a bottom margin), how much was added, and the navigation-bar inset this bar sees.
+    internal var insetTarget: View? = null
+    internal var addedInset = 0
+    internal var navInsetPx = 0
+
     init {
         val style = Yapchik.style
         orientation = VERTICAL
@@ -29,6 +35,11 @@ class SoftkeyBar(context: Context) : LinearLayout(context) {
         layoutDirection = View.LAYOUT_DIRECTION_LTR
         setBackgroundColor(style.backgroundColor)
         isClickable = true // swallow stray touches so they don't hit views underneath
+        // Since Android 8 a clickable view is focusable by default, which let
+        // the D-pad move focus into the bar (and OK fire a label) — the
+        // softkeys are pressed with their own keys, never focused.
+        isFocusable = false
+        descendantFocusability = FOCUS_BLOCK_DESCENDANTS
 
         // 1dp top hairline
         addView(
@@ -62,6 +73,7 @@ class SoftkeyBar(context: Context) : LinearLayout(context) {
                 setOnLongClickListener {
                     actions[slot]?.onLongPress?.let { l -> flash(slot); l.run(); true } ?: false
                 }
+                isFocusable = false
             }
             labels[slot] = tv
             row.addView(tv, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))

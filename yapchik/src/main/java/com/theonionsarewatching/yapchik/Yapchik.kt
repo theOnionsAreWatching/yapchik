@@ -55,7 +55,7 @@ object Yapchik {
     val style = YapchikStyle()
 
     /**
-     * When true (the default), Yapchik automatically adds bottom padding to the
+     * When true (the default), Yapchik automatically adds a bottom margin to the
      * screen's content view while the bar is visible, so the bar never covers
      * your UI. Set to false if you prefer to manage layout yourself using
      * [barHeightPx] and the state listeners.

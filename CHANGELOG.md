@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- The bar no longer takes D-pad focus. Since Android 8 a clickable view is
+  focusable by default, so the D-pad could move into the bar and OK would
+  fire a label
+- Auto-inset uses a bottom margin instead of padding: views that lay out
+  their own children (ComposeView, React Native's root view) ignore padding,
+  so the bar covered their bottom
+- Edge-to-edge windows (enforced from Android 15): while the navigation bar
+  shows, the bar grows by its height so the labels aren't drawn under it
+- SoftkeyController.attachDialog(dialog): a dialog gets its own bar with the
+  screen's keys, and the keys work while it has focus
+
 ## 1.0.2 — 2026-07-17
 
 - **License changed to LGPL-3.0-or-later** (was PolyForm Noncommercial 1.0.0).
